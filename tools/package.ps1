@@ -1,4 +1,4 @@
-# Packs available NEKalkan binaries into a 1C external component ZIP (MANIFEST.XML + binaries).
+﻿# Packs available NEKalkan binaries into a 1C external component ZIP (MANIFEST.XML + binaries).
 # Includes every platform binary present in out/:
 #   out\NEKalkan.dll     -> Windows x86_64
 #   out\NEKalkan32.dll   -> Windows i386
@@ -17,22 +17,23 @@ try {
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
     $entries = @()
+    # Версия 1_1 в имени файлов исключает коллизию с кэшем 1С (ExtCompT) от предыдущих сборок.
     $map = @(
-        @{ File = 'NEKalkan.dll';     Os = 'Windows'; Arch = 'x86_64' },
-        @{ File = 'NEKalkan32.dll';   Os = 'Windows'; Arch = 'i386'   },
-        @{ File = 'NEKalkan64.so';    Os = 'Linux';   Arch = 'x86_64' },
-        @{ File = 'NEKalkan64.dylib'; Os = 'MacOS';   Arch = 'x86_64' },
-        @{ File = 'NEKalkan64.dylib'; Os = 'MacOS';   Arch = 'arm64'  }
+        @{ File = 'NEKalkan.dll';     Pkg = 'NEKalkan64_1_1.dll';   Os = 'Windows'; Arch = 'x86_64' },
+        @{ File = 'NEKalkan32.dll';   Pkg = 'NEKalkan32_1_1.dll';   Os = 'Windows'; Arch = 'i386'   },
+        @{ File = 'NEKalkan64.so';    Pkg = 'NEKalkan64_1_1.so';    Os = 'Linux';   Arch = 'x86_64' },
+        @{ File = 'NEKalkan64.dylib'; Pkg = 'NEKalkan64_1_1.dylib'; Os = 'MacOS';   Arch = 'x86_64' },
+        @{ File = 'NEKalkan64.dylib'; Pkg = 'NEKalkan64_1_1.dylib'; Os = 'MacOS';   Arch = 'ARM64'  }
     )
     $copied = @{}
     foreach ($m in $map) {
         $src = Join-Path $OutDir $m.File
         if (Test-Path $src) {
-            if (-not $copied.ContainsKey($m.File)) {
-                Copy-Item $src (Join-Path $stage $m.File)
-                $copied[$m.File] = $true
+            if (-not $copied.ContainsKey($m.Pkg)) {
+                Copy-Item $src (Join-Path $stage $m.Pkg)
+                $copied[$m.Pkg] = $true
             }
-            $entries += "  <component os=`"$($m.Os)`" path=`"$($m.File)`" type=`"native`" arch=`"$($m.Arch)`"/>"
+            $entries += "  <component os=`"$($m.Os)`" path=`"$($m.Pkg)`" type=`"native`" arch=`"$($m.Arch)`"/>"
         }
     }
     if ($entries.Count -eq 0) {
