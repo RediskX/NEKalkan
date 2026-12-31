@@ -80,6 +80,11 @@ static const SigName SIG_NAMES[] = {
     {"1.2.398.3.10.1.1.1.1", "GOST R 34.10-2001 with GOST R 34.11-94"},
     {"1.2.643.7.1.1.3.2", "GOST R 34.10-2012 with GOST R 34.11-2012 (256 bit)"},
     {"1.2.643.7.1.1.3.3", "GOST R 34.10-2012 with GOST R 34.11-2012 (512 bit)"},
+    {"1.2.840.113549.1.1.4", "md5WithRSAEncryption"},
+    {"1.2.840.113549.1.1.5", "sha1WithRSAEncryption"},
+    {"1.2.840.113549.1.1.11", "sha256WithRSAEncryption"},
+    {"1.2.840.113549.1.1.12", "sha384WithRSAEncryption"},
+    {"1.2.840.113549.1.1.13", "sha512WithRSAEncryption"},
 };
 
 static const char* const KU_NAMES[9] = {"digitalSignature", "nonRepudiation", "keyEncipherment", "dataEncipherment",

@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -241,6 +242,110 @@ static void append_u64(Bytes& b, u64 v) {
     while (k) b.push((u8)tmp[--k]);
 }
 
+static bool ascii_ieq(Span a, Span b) {
+    if (a.n != b.n) return false;
+    for (size_t i = 0; i < a.n; ++i) {
+        u8 ca = a.p[i], cb = b.p[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (u8)(ca + 32);
+        if (cb >= 'A' && cb <= 'Z') cb = (u8)(cb + 32);
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+static bool host_matches_no_proxy(Span host) {
+    const char* np = getenv("no_proxy");
+    if (!np || !np[0]) np = getenv("NO_PROXY");
+    if (!np || !np[0]) return false;
+    const char* p = np;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',') ++p;
+        const char* b = p;
+        while (*p && *p != ',') ++p;
+        const char* e = p;
+        while (e > b && (e[-1] == ' ' || e[-1] == '\t')) --e;
+        if (e == b) continue;
+        Span pat((const u8*)b, (size_t)(e - b));
+        // Убираем опциональный порт :80 из шаблона no_proxy
+        for (size_t i = 0; i < pat.n; ++i) if (pat.p[i] == ':') { pat.n = i; break; }
+        if (pat.n == 1 && pat.p[0] == '*') return true;
+        if (pat.n > 0 && pat.p[0] == '.') { pat.p++; pat.n--; }
+        if (pat.n == 0) continue;
+        if (ascii_ieq(host, pat)) return true;
+        if (host.n > pat.n && host.p[host.n - pat.n - 1] == '.' &&
+            ascii_ieq(Span(host.p + host.n - pat.n, pat.n), pat)) return true;
+    }
+    return false;
+}
+
+// Разбор строки прокси вида [http://][user:pass@]host[:port][/...] или [::1]:port
+static bool parse_proxy_spec(Span raw, Span default_port, Bytes& out_host, Bytes& out_port,
+                             Bytes& out_user, Bytes& out_pass, bool& has_auth) {
+    out_host.clear(); out_port.clear(); out_user.clear(); out_pass.clear(); has_auth = false;
+    while (raw.n && (raw.p[0] == ' ' || raw.p[0] == '\t')) { raw.p++; raw.n--; }
+    while (raw.n && (raw.p[raw.n - 1] == ' ' || raw.p[raw.n - 1] == '\t')) raw.n--;
+    if (ascii_ieq_prefix(raw, "http://")) { raw.p += 7; raw.n -= 7; }
+    else if (ascii_ieq_prefix(raw, "https://")) { raw.p += 8; raw.n -= 8; }
+    for (size_t i = 0; i < raw.n; ++i) {
+        if (raw.p[i] == '/' || raw.p[i] == '?' || raw.p[i] == '#') { raw.n = i; break; }
+    }
+    if (!raw.n) return false;
+    // Опциональные user:pass@
+    size_t at = raw.n;
+    for (size_t i = 0; i < raw.n; ++i) if (raw.p[i] == '@') at = i;
+    if (at < raw.n) {
+        Span cred(raw.p, at);
+        size_t c = cred.n;
+        for (size_t i = 0; i < cred.n; ++i) if (cred.p[i] == ':') { c = i; break; }
+        if (!out_user.append(cred.p, c)) return false;
+        if (c < cred.n && !out_pass.append(cred.p + c + 1, cred.n - c - 1)) return false;
+        has_auth = out_user.n > 0;
+        raw.p += at + 1; raw.n -= at + 1;
+    }
+    if (!raw.n) return false;
+    Span port_s;
+    if (raw.p[0] == '[') {
+        size_t close = 0;
+        for (size_t i = 1; i < raw.n; ++i) if (raw.p[i] == ']') { close = i; break; }
+        if (close <= 1 || !out_host.append(raw.p + 1, close - 1)) return false;
+        if (close + 1 < raw.n && raw.p[close + 1] == ':')
+            port_s = Span(raw.p + close + 2, raw.n - close - 2);
+    } else {
+        size_t colon = raw.n;
+        for (size_t i = 0; i < raw.n; ++i) if (raw.p[i] == ':') { colon = i; break; }
+        if (colon == 0 || !out_host.append(raw.p, colon)) return false;
+        if (colon < raw.n) port_s = Span(raw.p + colon + 1, raw.n - colon - 1);
+    }
+    if (port_s.n) return out_port.append(port_s);
+    if (default_port.n) return out_port.append(default_port);
+    return out_port.append_str("8080");
+}
+
+static bool connect_with_timeout(int fd, const struct sockaddr* addr, socklen_t alen, u32 tmo_ms) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return connect(fd, addr, alen) == 0;
+    if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return connect(fd, addr, alen) == 0;
+
+    int rc = connect(fd, addr, alen);
+    bool ok = false;
+    if (rc == 0) {
+        ok = true;
+    } else if (errno == EINPROGRESS) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, (int)tmo_ms);
+        if (pr > 0) {
+            int so_err = 0;
+            socklen_t slen = sizeof(so_err);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) ok = true;
+        }
+    }
+    fcntl(fd, F_SETFL, flags);
+    return ok;
+}
+
 }  // namespace
 
 bool plat_http_post(Span url_utf8, Span content_type_utf8, Span body, const HttpProxy* proxy,
@@ -252,20 +357,42 @@ bool plat_http_post(Span url_utf8, Span content_type_utf8, Span body, const Http
     u16 port = 80;
     if (!parse_http_url(url_utf8, host, port, path)) return false;
 
-    Bytes conn_host, conn_port;
-    bool via_proxy = (proxy && proxy->mode == PROXY_MANUAL && proxy->addr.n > 0);
-    if (via_proxy) {
-        size_t colon = proxy->addr.n;
-        for (size_t i = 0; i < proxy->addr.n; ++i) if (proxy->addr.p[i] == ':') { colon = i; break; }
-        if (!conn_host.append(proxy->addr.p, colon)) return false;
-        if (colon < proxy->addr.n) {
-            if (!conn_port.append(proxy->addr.p + colon + 1, proxy->addr.n - colon - 1)) return false;
-        } else if (proxy->port.n) {
-            if (!conn_port.append(proxy->port)) return false;
-        } else {
-            if (!conn_port.append_str("8080")) return false;
+    Bytes conn_host, conn_port, env_user, env_pass;
+    bool via_proxy = false;
+    bool proxy_auth = false;
+    Span p_user, p_pass;
+
+    HttpProxyMode pmode = proxy ? proxy->mode : PROXY_SYSTEM;
+    if (pmode == PROXY_MANUAL && proxy && proxy->addr.n > 0) {
+        bool parsed_auth = false;
+        if (!parse_proxy_spec(proxy->addr, proxy->port, conn_host, conn_port, env_user, env_pass, parsed_auth))
+            return false;
+        via_proxy = true;
+        if (proxy->auth && proxy->user.n) {
+            proxy_auth = true;
+            p_user = proxy->user;
+            p_pass = proxy->pass;
+        } else if (parsed_auth) {
+            proxy_auth = true;
+            p_user = env_user.span();
+            p_pass = env_pass.span();
         }
-    } else {
+    } else if (pmode == PROXY_SYSTEM && !host_matches_no_proxy(host.span())) {
+        const char* ep = getenv("http_proxy");
+        if (!ep || !ep[0]) ep = getenv("HTTP_PROXY");
+        if (ep && ep[0]) {
+            bool parsed_auth = false;
+            if (parse_proxy_spec(Span(ep), Span(), conn_host, conn_port, env_user, env_pass, parsed_auth)) {
+                via_proxy = true;
+                if (parsed_auth) {
+                    proxy_auth = true;
+                    p_user = env_user.span();
+                    p_pass = env_pass.span();
+                }
+            }
+        }
+    }
+    if (!via_proxy) {
         if (!conn_host.append(host.span())) return false;
         append_u64(conn_port, port);
     }
@@ -286,9 +413,13 @@ bool plat_http_post(Span url_utf8, Span content_type_utf8, Span body, const Http
     for (struct addrinfo* ai = res; ai; ai = ai->ai_next) {
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) continue;
+#ifdef SO_NOSIGPIPE
+        int nosig = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof(nosig));
+#endif
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+        if (connect_with_timeout(fd, ai->ai_addr, ai->ai_addrlen, tmo)) break;
         close(fd);
         fd = -1;
     }
@@ -314,9 +445,9 @@ bool plat_http_post(Span url_utf8, Span content_type_utf8, Span body, const Http
         req.append(content_type_utf8);
         req.append_str("\r\n");
     }
-    if (via_proxy && proxy->auth && proxy->user.n) {
+    if (via_proxy && proxy_auth && p_user.n) {
         Bytes cred, cred_b64;
-        cred.append(proxy->user); cred.push(':'); cred.append(proxy->pass);
+        cred.append(p_user); cred.push(':'); cred.append(p_pass);
         if (b64_encode(cred.span(), cred_b64, 0)) {
             req.append_str("Proxy-Authorization: Basic ");
             req.append(cred_b64.span());
@@ -328,9 +459,14 @@ bool plat_http_post(Span url_utf8, Span content_type_utf8, Span body, const Http
     req.append_str("\r\nConnection: close\r\n\r\n");
     if (!req.append(body)) { close(fd); return false; }
 
+#ifdef MSG_NOSIGNAL
+    const int send_flags = MSG_NOSIGNAL;
+#else
+    const int send_flags = 0;
+#endif
     size_t sent = 0;
     while (sent < req.n) {
-        ssize_t w = send(fd, req.p + sent, req.n - sent, 0);
+        ssize_t w = send(fd, req.p + sent, req.n - sent, send_flags);
         if (w < 0) {
             if (errno == EINTR) continue;
             close(fd);

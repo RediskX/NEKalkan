@@ -24,7 +24,7 @@ using namespace nek;
 
 extern "C" {
 
-NEK_EXPORT const char* nek_version() { return "NEKalkan 0.1.0"; }
+NEK_EXPORT const char* nek_version() { return "NEKalkan " NEK_VERSION; }
 
 // alg: 1=SHA1 2=SHA256 3=SHA384 4=SHA512 5=Streebog256 6=Streebog512
 NEK_EXPORT int nek_hash(int alg, const u8* data, size_t len, u8* out) {
@@ -117,7 +117,11 @@ NEK_EXPORT u32 nek_chain_validate(const u8* leaf, size_t ln, const u8* pool_blob
         pos += 4;
         if (pos + l > pool_len) break;
         Cert* pc = new Cert();
-        if (!pc->load(Span(pool_blob + pos, l))) return KCR_CERT_PARSE_ERROR;
+        if (!pc->load(Span(pool_blob + pos, l))) {
+            delete pc;
+            for (size_t i = 0; i < pool.n; ++i) delete pool.d[i];
+            return KCR_CERT_PARSE_ERROR;
+        }
         pool.push(pc);
         pos += l;
     }

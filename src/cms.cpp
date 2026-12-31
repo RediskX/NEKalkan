@@ -344,14 +344,6 @@ bool CmsMessage::verify(const Bytes* detached, const Cert* const* anchors, size_
         r.signature_ok = verify_with_cert_key(*cert, soid.val, doid.val, set_der.span(), sig.val, &unsupported) ? 1 : 0;
         if (unsupported) { r.state = "unsupported_oid"; signers.push(r); continue; }
 
-        if (anchors_n) {
-            Vec<const Cert*> all;
-            for (size_t i = 0; i < certs.n; ++i) if (certs.d[i] != cert) all.push(certs.d[i]);
-            for (size_t i = 0; i < pool_n; ++i) all.push(pool[i]);
-            u32 rc = chain_validate(*cert, all.d, all.n, anchors, anchors_n, check_time, chain_flags);
-            r.chain_ok = rc == KCR_OK ? 1 : 0;
-            r.chain_rc = rc;
-        }
         if (verify_tsa && r.has_tsa) {
             if (!tsa_token.n) {
                 r.tsa_ok = 0;
@@ -369,7 +361,20 @@ bool CmsMessage::verify(const Bytes* detached, const Cert* const* anchors, size_
                 if (gt != 0) { r.has_tsa_time = true; r.tsa_time = gt; }
             }
         }
-        if (check_time != 0) r.time_ok = (check_time >= cert->not_before && check_time <= cert->not_after) ? 1 : 0;
+        // Если проверка времени включена и есть подтверждённая метка времени TSA,
+        // срок действия сертификата подписанта и цепочки проверяем на момент штампа (CAdES-T).
+        i64 eff_time = (check_time != 0 && !(chain_flags & CHAIN_NO_TIME) &&
+                        r.tsa_ok == 1 && r.has_tsa_time && r.tsa_time > 0)
+                           ? r.tsa_time : check_time;
+        if (anchors_n) {
+            Vec<const Cert*> all;
+            for (size_t i = 0; i < certs.n; ++i) if (certs.d[i] != cert) all.push(certs.d[i]);
+            for (size_t i = 0; i < pool_n; ++i) all.push(pool[i]);
+            u32 rc = chain_validate(*cert, all.d, all.n, anchors, anchors_n, eff_time, chain_flags);
+            r.chain_ok = rc == KCR_OK ? 1 : 0;
+            r.chain_rc = rc;
+        }
+        if (eff_time != 0) r.time_ok = (eff_time >= cert->not_before && eff_time <= cert->not_after) ? 1 : 0;
         bool ok = r.digest_ok == 1 && r.signature_ok == 1 && r.chain_ok != 0 && r.time_ok != 0 && r.tsa_ok != 0;
         r.state = ok ? "ok" : "failed";
         signers.push(r);

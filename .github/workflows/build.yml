@@ -19,10 +19,10 @@ jobs:
             choco install llvm --no-progress -y
           }
           .\tools\build.ps1 -LlvmBin $llvm -All -Guard
-      - name: Smoke test Windows x64
+      - name: Smoke test Windows x64 (crypto + API)
         shell: pwsh
         run: |
-          python -c "import ctypes; d=ctypes.CDLL(r'out\NEKalkan_test.dll'); d.nek_version.restype=ctypes.c_char_p; print('x64:', d.nek_version().decode())"
+          python -c "import ctypes, hashlib; d=ctypes.CDLL(r'out\NEKalkan_test.dll'); d.nek_version.restype=ctypes.c_char_p; v=d.nek_version().decode(); print('x64:', v); assert '1.1.0' in v; assert d.nek_api_method_count()==60; buf=ctypes.create_string_buffer(64); assert d.nek_hash(2, b'abc', 3, buf)==32 and buf.raw[:32]==hashlib.sha256(b'abc').digest(); assert d.nek_hash(6, b'abc', 3, buf)==64; priv=bytes(range(1,65)); pub=ctypes.create_string_buffer(128); sig=ctypes.create_string_buffer(128); assert d.nek_gost_public(64, priv, pub)==1; pub_le=pub.raw[:64][::-1]+pub.raw[64:128][::-1]; assert d.nek_gost_sign(64, priv, buf.raw[:64], 64, sig)==1; assert d.nek_gost_verify(64, pub_le, buf.raw[:64], 64, sig.raw)==1; print('x64 crypto OK')"
       - uses: actions/upload-artifact@v4
         with:
           name: bin-windows
@@ -38,9 +38,9 @@ jobs:
         run: |
           chmod +x tools/build_unix.sh
           ./tools/build_unix.sh --guard
-      - name: Smoke test Linux x86_64 (including hash + TSA)
+      - name: Smoke test Linux x86_64 (crypto + API)
         run: |
-          python3 -c "import ctypes; d=ctypes.CDLL('./out/NEKalkan64_test.so'); d.nek_version.restype=ctypes.c_char_p; print('linux:', d.nek_version().decode())"
+          python3 -c "import ctypes, hashlib; d=ctypes.CDLL('./out/NEKalkan64_test.so'); d.nek_version.restype=ctypes.c_char_p; v=d.nek_version().decode(); print('linux:', v); assert '1.1.0' in v; assert d.nek_api_method_count()==60; buf=ctypes.create_string_buffer(64); assert d.nek_hash(2, b'abc', 3, buf)==32 and buf.raw[:32]==hashlib.sha256(b'abc').digest(); assert d.nek_hash(6, b'abc', 3, buf)==64; priv=bytes(range(1,65)); pub=ctypes.create_string_buffer(128); sig=ctypes.create_string_buffer(128); assert d.nek_gost_public(64, priv, pub)==1; pub_le=pub.raw[:64][::-1]+pub.raw[64:128][::-1]; assert d.nek_gost_sign(64, priv, buf.raw[:64], 64, sig)==1; assert d.nek_gost_verify(64, pub_le, buf.raw[:64], 64, sig.raw)==1; print('linux crypto OK')"
           ldd out/NEKalkan64.so
       - uses: actions/upload-artifact@v4
         with:
@@ -56,9 +56,9 @@ jobs:
           chmod +x tools/build_unix.sh
           ./tools/build_unix.sh
           file out/NEKalkan64.dylib
-      - name: Smoke test macOS
+      - name: Smoke test macOS (crypto + API)
         run: |
-          python3 -c "import ctypes; d=ctypes.CDLL('./out/NEKalkan64_test.dylib'); d.nek_version.restype=ctypes.c_char_p; print('macos:', d.nek_version().decode())"
+          python3 -c "import ctypes, hashlib; d=ctypes.CDLL('./out/NEKalkan64_test.dylib'); d.nek_version.restype=ctypes.c_char_p; v=d.nek_version().decode(); print('macos:', v); assert '1.1.0' in v; assert d.nek_api_method_count()==60; buf=ctypes.create_string_buffer(64); assert d.nek_hash(2, b'abc', 3, buf)==32 and buf.raw[:32]==hashlib.sha256(b'abc').digest(); assert d.nek_hash(6, b'abc', 3, buf)==64; priv=bytes(range(1,65)); pub=ctypes.create_string_buffer(128); sig=ctypes.create_string_buffer(128); assert d.nek_gost_public(64, priv, pub)==1; pub_le=pub.raw[:64][::-1]+pub.raw[64:128][::-1]; assert d.nek_gost_sign(64, priv, buf.raw[:64], 64, sig)==1; assert d.nek_gost_verify(64, pub_le, buf.raw[:64], 64, sig.raw)==1; print('macos crypto OK')"
       - uses: actions/upload-artifact@v4
         with:
           name: bin-macos

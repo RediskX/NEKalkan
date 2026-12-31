@@ -1,4 +1,4 @@
-// NEKalkan — слой над ОС: Windows x64 без windows.h.
+// NEKalkan — слой над ОС: Windows x64/x86 без windows.h.
 #include "plat.h"
 #include "codec.h"
 
@@ -140,7 +140,7 @@ bool plat_read_file(const char* path, Bytes& out) {
     if (!w) return false;
     HANDLE h = CreateFileW(w, 0x80000000u /*GENERIC_READ*/, 1 /*SHARE_READ*/, 0, 3 /*OPEN_EXISTING*/, 0x80, 0);
     xfree(w);
-    if (h == (HANDLE)(long long)-1) return false;
+    if (h == (HANDLE)(~(size_t)0)) return false;
     long long size = 0;
     bool ok = GetFileSizeEx(h, &size) && size >= 0 && size < 0x7FFFFFF0LL;
     out.clear();
@@ -162,7 +162,7 @@ bool plat_write_file(const char* path, Span data) {
     if (!w) return false;
     HANDLE h = CreateFileW(w, 0x40000000u /*GENERIC_WRITE*/, 0, 0, 2 /*CREATE_ALWAYS*/, 0x80, 0);
     xfree(w);
-    if (h == (HANDLE)(long long)-1) return false;
+    if (h == (HANDLE)(~(size_t)0)) return false;
     bool ok = true;
     size_t done = 0;
     while (ok && done < data.n) {
@@ -393,23 +393,61 @@ bool plat_http_post(Span url_utf8, Span content_type_utf8, Span body, const Http
     WCHAR* w_proxy = 0;
     WCHAR* w_puser = 0;
     WCHAR* w_ppass = 0;
+    Bytes proxy_auth_hdr;
     HttpProxyMode pmode = proxy ? proxy->mode : PROXY_SYSTEM;
     if (pmode == PROXY_MANUAL && proxy && proxy->addr.n) {
+        Span raw = proxy->addr;
+        while (raw.n && (raw.p[0] == ' ' || raw.p[0] == '\t')) { raw.p++; raw.n--; }
+        while (raw.n && (raw.p[raw.n - 1] == ' ' || raw.p[raw.n - 1] == '\t')) raw.n--;
+        if (ascii_ieq_prefix(raw, "http://")) { raw.p += 7; raw.n -= 7; }
+        else if (ascii_ieq_prefix(raw, "https://")) { raw.p += 8; raw.n -= 8; }
+        for (size_t i = 0; i < raw.n; ++i) {
+            if (raw.p[i] == '/' || raw.p[i] == '?' || raw.p[i] == '#') { raw.n = i; break; }
+        }
+        bool has_port = false;
+        if (raw.n && raw.p[0] == '[') {
+            for (size_t i = 1; i < raw.n; ++i) {
+                if (raw.p[i] == ']') { has_port = (i + 1 < raw.n && raw.p[i + 1] == ':'); break; }
+            }
+        } else {
+            for (size_t i = 0; i < raw.n; ++i) if (raw.p[i] == ':') { has_port = true; break; }
+        }
         Bytes pstr;
-        bool has_colon = false;
-        for (size_t i = 0; i < proxy->addr.n; ++i) if (proxy->addr.p[i] == ':') { has_colon = true; break; }
-        bool okp = pstr.append(proxy->addr);
-        if (okp && !has_colon && proxy->port.n) okp = pstr.push(':') && pstr.append(proxy->port);
+        bool okp = raw.n > 0 && pstr.append(raw);
+        if (okp && !has_port && proxy->port.n) okp = pstr.push(':') && pstr.append(proxy->port);
         if (okp) w_proxy = utf8_to_wide_plain(pstr.cstr());
         if (!w_proxy) { xfree(w_host); xfree(w_path); xfree(w_hdrs); return false; }
         if (proxy->auth && proxy->user.n) {
-            Bytes u, pw;
+            Bytes u, pw, cred, cred_b64;
             if (!u.append(proxy->user) || !pw.append(proxy->pass) ||
                 !(w_puser = utf8_to_wide_plain(u.cstr())) || !(w_ppass = utf8_to_wide_plain(pw.cstr()))) {
                 xfree(w_host); xfree(w_path); xfree(w_hdrs); xfree(w_proxy); xfree(w_puser); xfree(w_ppass);
                 return false;
             }
+            if (cred.append(proxy->user) && cred.push(':') && cred.append(proxy->pass) &&
+                b64_encode(cred.span(), cred_b64, 0)) {
+                proxy_auth_hdr.append_str("Proxy-Authorization: Basic ");
+                proxy_auth_hdr.append(cred_b64.span());
+                proxy_auth_hdr.append_str("\r\n");
+            }
         }
+    }
+
+    if (proxy_auth_hdr.n) {
+        Bytes hdr;
+        if (content_type_utf8.n) {
+            if (!hdr.append_str("Content-Type: ") || !hdr.append(content_type_utf8) || !hdr.append_str("\r\n")) {
+                xfree(w_host); xfree(w_path); xfree(w_hdrs); xfree(w_proxy); xfree(w_puser); xfree(w_ppass);
+                return false;
+            }
+        }
+        if (!hdr.append(proxy_auth_hdr.span())) {
+            xfree(w_host); xfree(w_path); xfree(w_hdrs); xfree(w_proxy); xfree(w_puser); xfree(w_ppass);
+            return false;
+        }
+        xfree(w_hdrs);
+        w_hdrs = utf8_to_wide_plain(hdr.cstr(), &hdr_len);
+        if (!w_hdrs) { xfree(w_host); xfree(w_path); xfree(w_proxy); xfree(w_puser); xfree(w_ppass); return false; }
     }
 
     static const WCHAR kAgent[] = {'N','E','K','a','l','k','a','n','/','1','.','1',0};

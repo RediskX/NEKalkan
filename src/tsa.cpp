@@ -184,7 +184,7 @@ bool tsa_parse_response(Span resp_bytes, const char* expected_oid, Span expected
         err_code = KCR_VERIFY_TS_HASH;
         return false;
     }
-    if (expected_nonce.n && tst.has_nonce && !int_magnitude(tst.nonce.span()).eq(int_magnitude(expected_nonce))) {
+    if (expected_nonce.n && (!tst.has_nonce || !int_magnitude(tst.nonce.span()).eq(int_magnitude(expected_nonce)))) {
         err_code = KCR_CADEST_FAILED;
         return false;
     }
@@ -282,7 +282,11 @@ bool tsa_verify_token(Span token_der, Span signature_bytes,
         return false;
     }
     // Проверяем подпись и дайджест токена TSA (без рекурсивной проверки TSA внутри TSA).
-    if (!m.verify(0, anchors, anchors_n, pool, pool_n, check_time, chain_flags, false) || m.signers.n == 0) {
+    // Если проверка времени не отключена (check_time != 0), срок действия сертификата TSA
+    // сверяем на момент выпуска метки времени (tst.gen_time).
+    i64 tsa_check_time = (check_time != 0 && !(chain_flags & CHAIN_NO_TIME) && tst.gen_time > 0)
+                             ? tst.gen_time : check_time;
+    if (!m.verify(0, anchors, anchors_n, pool, pool_n, tsa_check_time, chain_flags, false) || m.signers.n == 0) {
         err_code = KCR_CADEST_FAILED;
         return false;
     }

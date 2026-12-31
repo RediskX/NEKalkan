@@ -308,18 +308,28 @@ u32 chain_validate(const Cert& cert, const Cert* const* pool, size_t pool_n, con
     const Cert* anchor = 0;
     const Cert* cur = &cert;
     for (int guard = 0; guard < 40; ++guard) {
-        // якорь: издатель текущего = субъект якоря
-        for (size_t i = 0; i < anchors_n; ++i)
-            if (anchors[i]->subject.eq(cur->issuer)) { anchor = anchors[i]; break; }
+        // якорь: издатель текущего = субъект якоря (при совпадении DN нескольких УЦ сверяем подпись)
+        const Cert* fallback_anchor = 0;
+        for (size_t i = 0; i < anchors_n; ++i) {
+            if (!anchors[i]->subject.eq(cur->issuer)) continue;
+            if (cert_verify_signature(*cur, *anchors[i])) { anchor = anchors[i]; break; }
+            if (!fallback_anchor) fallback_anchor = anchors[i];
+        }
         if (anchor) break;
         const Cert* nxt = 0;
         for (size_t i = 0; i < pool_n; ++i) {
             if (!pool[i]->subject.eq(cur->issuer)) continue;
             bool seen = false;
             for (size_t k = 0; k < cn; ++k) if (chain[k] == pool[i]) seen = true;
-            if (!seen) { nxt = pool[i]; break; }
+            if (seen) continue;
+            if (cert_verify_signature(*cur, *pool[i])) { nxt = pool[i]; break; }
+            if (!nxt) nxt = pool[i];
         }
-        if (!nxt || cn >= 39) return KCR_CACERTNOTFOUND;
+        if (!nxt) {
+            if (fallback_anchor) { anchor = fallback_anchor; break; }
+            return KCR_CACERTNOTFOUND;
+        }
+        if (cn >= 39) return KCR_CACERTNOTFOUND;
         chain[cn++] = nxt;
         cur = nxt;
     }
