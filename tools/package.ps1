@@ -21,12 +21,17 @@ try {
         @{ File = 'NEKalkan.dll';     Os = 'Windows'; Arch = 'x86_64' },
         @{ File = 'NEKalkan32.dll';   Os = 'Windows'; Arch = 'i386'   },
         @{ File = 'NEKalkan64.so';    Os = 'Linux';   Arch = 'x86_64' },
-        @{ File = 'NEKalkan64.dylib'; Os = 'MacOS';   Arch = 'x86_64' }
+        @{ File = 'NEKalkan64.dylib'; Os = 'MacOS';   Arch = 'x86_64' },
+        @{ File = 'NEKalkan64.dylib'; Os = 'MacOS';   Arch = 'arm64'  }
     )
+    $copied = @{}
     foreach ($m in $map) {
         $src = Join-Path $OutDir $m.File
         if (Test-Path $src) {
-            Copy-Item $src (Join-Path $stage $m.File)
+            if (-not $copied.ContainsKey($m.File)) {
+                Copy-Item $src (Join-Path $stage $m.File)
+                $copied[$m.File] = $true
+            }
             $entries += "  <component os=`"$($m.Os)`" path=`"$($m.File)`" type=`"native`" arch=`"$($m.Arch)`"/>"
         }
     }

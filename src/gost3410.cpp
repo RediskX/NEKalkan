@@ -52,7 +52,11 @@ const GostCurve* gost_curve_id(int idx) {
             __atomic_store_n(&g_curve_state[idx], ok ? 2 : 0, __ATOMIC_RELEASE);
             return ok ? &g_curves[idx] : 0;
         }
+#if defined(__x86_64__) || defined(__i386__)
         __builtin_ia32_pause();                 // другой поток строит кривую — подождать
+#elif defined(__aarch64__)
+        __asm__ volatile("yield");              // другой поток строит кривую — подождать
+#endif
     }
 }
 
