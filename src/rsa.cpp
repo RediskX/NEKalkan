@@ -133,9 +133,12 @@ bool rsa_pkcs1_sign(const RsaPrivKey& key, HashAlg alg, Span digest, Bytes& sig)
         for (int i = 0; i < ql; ++i) m[i] = m2[i];
         u64 carry = 0;
         for (int i = 0; i < tl; ++i) {
-            unsigned __int128 s = (unsigned __int128)prod[i] + m[i] + carry;
-            m[i] = (u64)s;
-            carry = (u64)(s >> 64);
+            u64 s1 = prod[i] + m[i];
+            u64 c1 = s1 < prod[i] ? 1 : 0;
+            u64 s2 = s1 + carry;
+            u64 c2 = s2 < s1 ? 1 : 0;
+            m[i] = s2;
+            carry = c1 + c2;
         }
         (void)hl;
         // проверка результата открытой экспонентой (защита от сбоев)

@@ -4,6 +4,7 @@
 #include "asn1.h"
 #include "x509.h"
 #include "keystore.h"
+#include "plat.h"
 
 namespace nek {
 
@@ -23,6 +24,8 @@ struct SignerResult {
     u32 chain_rc;       // код проверки цепочки (KCR_*), 0 — успешно или не проверялась
     bool has_tsa_time;  // время из токена метки времени (TSTInfo.genTime)
     i64 tsa_time;
+    int tsa_ok;         // проверка CAdES-T: 1 — ОК, 0 — ошибка, -1 — метки нет или не проверялась
+    u32 tsa_rc;         // код ошибки CAdES-T (KCR_*), 0 — успешно или не проверялась
 };
 
 class CmsMessage {
@@ -43,7 +46,7 @@ public:
     // anchors/pool — доверенные корни и промежуточные сертификаты; check_time = 0 — не проверять срок
     // (кроме случая, когда flags не содержит CHAIN_NO_TIME и есть anchors: тогда сроки проверяются «сейчас»).
     bool verify(const Bytes* detached, const Cert* const* anchors, size_t anchors_n, const Cert* const* pool, size_t pool_n,
-                i64 check_time, u32 chain_flags);
+                i64 check_time, u32 chain_flags, bool verify_tsa = true);
 };
 
 // Параметры подписи CMS.
@@ -54,6 +57,10 @@ struct CmsSignOptions {
     const Cert* const* extra_certs = 0;
     size_t extra_n = 0;
     Span precomputed_digest;         // если задан — message-digest берётся отсюда (SignHash); содержимое не встраивается
+    bool with_tsa = false;           // запросить метку времени RFC 3161 (CAdES-T)
+    Span tsa_url;                    // пусто → DEFAULT_TSA_URL ("http://tsp.pki.gov.kz:80")
+    const HttpProxy* tsa_proxy = 0;  // 0 → системные настройки прокси
+    u32* tsa_err = 0;                // при ошибке TSA — код KCR_*
 };
 
 // Формирует CMS SignedData. data — подписываемое содержимое.

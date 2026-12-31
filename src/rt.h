@@ -16,12 +16,16 @@ typedef int64_t i64;
 
 inline void* operator new(size_t, void* p) noexcept { return p; }
 
+#ifdef _WIN32
 extern "C" {
 void* memcpy(void* dst, const void* src, size_t n);
 void* memmove(void* dst, const void* src, size_t n);
 void* memset(void* dst, int v, size_t n);
 int memcmp(const void* a, const void* b, size_t n);
 }
+#else
+#include <string.h>
+#endif
 
 namespace nek {
 
@@ -188,7 +192,12 @@ enum : u32 {
     KCR_OUTDATAFORMAT = KCR_BASE + 0x3b,
     KCR_CERTTIMEINVALID = KCR_BASE + 0x42,
     KCR_CONVERTERROR = KCR_BASE + 0x43,
+    KCR_TSACREATEQUERY = KCR_BASE + 0x44,
+    KCR_CREATEOBJ = KCR_BASE + 0x45,
+    KCR_CREATENONCE = KCR_BASE + 0x46,
     KCR_HTTPERROR = KCR_BASE + 0x47,
+    KCR_CADESBES_FAILED = KCR_BASE + 0x48,
+    KCR_CADEST_FAILED = KCR_BASE + 0x49,
     KCR_NOTSATOKEN = KCR_BASE + 0x4a,
     KCR_INVALID_DIGEST_LEN = KCR_BASE + 0x4b,
     KCR_GENRANDERROR = KCR_BASE + 0x4c,
@@ -199,6 +208,8 @@ enum : u32 {
     KCR_CHECKERROR = KCR_BASE + 0x51,
     KCR_ZIPEXTRACTERR = KCR_BASE + 0x52,
     KCR_NOMANIFESTFILE = KCR_BASE + 0x53,
+    KCR_VERIFY_TS_HASH = KCR_BASE + 0x54,
+    KCR_CRLEXPIRED = KCR_BASE + 0x5d,
     KCR_CERT_STATUS_OK = KCR_BASE + 0x400,
     KCR_CERT_STATUS_REVOKED = KCR_BASE + 0x401,
     KCR_CERT_STATUS_UNKNOWN = KCR_BASE + 0x402,

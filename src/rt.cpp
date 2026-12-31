@@ -1,4 +1,4 @@
-// NEKalkan — среда выполнения без CRT (Windows x64, clang -ffreestanding).
+// NEKalkan — среда выполнения без CRT (Windows x64/x86, Linux, macOS).
 #include "rt.h"
 #include "plat.h"
 
@@ -6,8 +6,14 @@
 
 extern "C" {
 
+#ifdef _WIN32
 int _fltused = 0;
+int _purecall() { return 0; }
+#else
+void __cxa_pure_virtual() {}
+#endif
 
+#if defined(_WIN32)
 void* memset(void* dst, int value, size_t count) {
     void* d = dst;
     __asm__ volatile("rep stosb" : "+D"(d), "+c"(count) : "a"(value) : "memory");
@@ -41,9 +47,9 @@ int memcmp(const void* a, const void* b, size_t count) {
         if (x[i] != y[i]) return (int)x[i] - (int)y[i];
     return 0;
 }
+#endif
 
-int _purecall() { return 0; }
-
+#if defined(_WIN64)
 // Последовательное касание страниц стека (стандартный __chkstk x64).
 void __chkstk() __attribute__((naked));
 void __chkstk() {
@@ -55,6 +61,63 @@ void __chkstk() {
         "2: sub %rax, %rcx\n\ttestb $0, (%rcx)\n\t"
         "pop %rax\n\tpop %rcx\n\tret");
 }
+#elif defined(_WIN32)
+// Последовательное касание страниц стека (стандартный __chkstk x86).
+void __attribute__((naked)) _chkstk() __asm__("__chkstk");
+void __attribute__((naked)) _chkstk() {
+    __asm__(
+        "push %ecx\n\tpush %eax\n\tlea 12(%esp), %ecx\n\t"
+        "cmp $4096, %eax\n\tjb 2f\n\t"
+        "1: sub $4096, %ecx\n\ttestb $0, (%ecx)\n\t"
+        "sub $4096, %eax\n\tcmp $4096, %eax\n\tjae 1b\n\t"
+        "2: sub %eax, %ecx\n\ttestb $0, (%ecx)\n\t"
+        "pop %eax\n\tpop %ecx\n\tret");
+}
+
+// Вспомогательные операции с 64-битными целыми для 32-битного x86 MSVC ABI (-nostdlib).
+// MSVC x86 вызывает их по соглашению __stdcall (calle-cleanup 16 байт), но без суффикса @16 в имени символа.
+static void udivmod64(u64 num, u64 den, u64& q, u64& r) {
+    q = 0; r = 0;
+    if (den == 0) return;
+    for (int i = 63; i >= 0; --i) {
+        r = (r << 1) | ((num >> i) & 1ULL);
+        if (r >= den) { r -= den; q |= (1ULL << i); }
+    }
+}
+
+u64 __stdcall nek_aulldiv(u64 a, u64 b) __asm__("__aulldiv");
+u64 __stdcall nek_aullrem(u64 a, u64 b) __asm__("__aullrem");
+i64 __stdcall nek_alldiv(i64 a, i64 b) __asm__("__alldiv");
+i64 __stdcall nek_allrem(i64 a, i64 b) __asm__("__allrem");
+u64 __stdcall nek_allmul(u64 a, u64 b) __asm__("__allmul");
+
+u64 __stdcall nek_aulldiv(u64 a, u64 b) { u64 q, r; udivmod64(a, b, q, r); return q; }
+u64 __stdcall nek_aullrem(u64 a, u64 b) { u64 q, r; udivmod64(a, b, q, r); return r; }
+
+i64 __stdcall nek_alldiv(i64 a, i64 b) {
+    bool neg = (a < 0) != (b < 0);
+    u64 ua = a < 0 ? (u64)(-(a + 1)) + 1ULL : (u64)a;
+    u64 ub = b < 0 ? (u64)(-(b + 1)) + 1ULL : (u64)b;
+    u64 q, r; udivmod64(ua, ub, q, r);
+    return neg ? -(i64)q : (i64)q;
+}
+
+i64 __stdcall nek_allrem(i64 a, i64 b) {
+    bool neg = a < 0;
+    u64 ua = a < 0 ? (u64)(-(a + 1)) + 1ULL : (u64)a;
+    u64 ub = b < 0 ? (u64)(-(b + 1)) + 1ULL : (u64)b;
+    u64 q, r; udivmod64(ua, ub, q, r);
+    return neg ? -(i64)r : (i64)r;
+}
+
+u64 __stdcall nek_allmul(u64 a, u64 b) {
+    u32 al = (u32)a, ah = (u32)(a >> 32);
+    u32 bl = (u32)b, bh = (u32)(b >> 32);
+    u64 lo = (u64)al * (u64)bl;
+    u64 hi = (u64)al * (u64)bh + (u64)ah * (u64)bl;
+    return lo + (hi << 32);
+}
+#endif
 
 }  // extern "C"
 

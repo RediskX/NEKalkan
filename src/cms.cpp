@@ -3,6 +3,7 @@
 #include "gost3410.h"
 #include "rsa.h"
 #include "plat.h"
+#include "tsa.h"
 
 namespace nek {
 
@@ -169,14 +170,14 @@ struct DigestFn {
 };
 
 bool CmsMessage::verify(const Bytes* detached, const Cert* const* anchors, size_t anchors_n, const Cert* const* pool, size_t pool_n,
-                        i64 check_time, u32 chain_flags) {
+                        i64 check_time, u32 chain_flags, bool verify_tsa) {
     Span payload = has_embedded ? content.span() : (detached ? detached->span() : Span());
     if (!has_embedded && detached) { content.clear(); content.append(detached->span()); payload = content.span(); }
     signers.n = 0;
     for (size_t si_i = 0; si_i < signer_infos.n; ++si_i) {
         SignerResult r;
         memset(&r, 0, sizeof(r));
-        r.digest_ok = r.signature_ok = r.chain_ok = r.time_ok = r.cades_ok = -1;
+        r.digest_ok = r.signature_ok = r.chain_ok = r.time_ok = r.cades_ok = r.tsa_ok = -1;
         r.state = "unknown";
         r.cert_index = -1;
         Span sis = signer_infos[si_i];
@@ -273,6 +274,7 @@ bool CmsMessage::verify(const Bytes* detached, const Cert* const* anchors, size_
             hash_data(halg, payload, dg);
             r.digest_ok = (mdv.val.n == hash_size(halg) && ct_eq(mdv.val.p, dg, mdv.val.n)) ? 1 : 0;
         }
+        Span tsa_token;
         if (has_uattrs) {
             Span us = uattrs.val;
             while (us.n) {
@@ -285,7 +287,10 @@ bool CmsMessage::verify(const Bytes* detached, const Cert* const* anchors, size_
                     Tlv vs, tok;
                     if (der_expect(ain, T_SET, vs)) {
                         Span v = vs.val;
-                        if (der_next(v, tok) && parse_tsa_time(tok.full(), r.tsa_time)) r.has_tsa_time = true;
+                        if (der_next(v, tok)) {
+                            tsa_token = tok.full();
+                            if (parse_tsa_time(tsa_token, r.tsa_time)) r.has_tsa_time = true;
+                        }
                     }
                 }
             }
@@ -347,8 +352,25 @@ bool CmsMessage::verify(const Bytes* detached, const Cert* const* anchors, size_
             r.chain_ok = rc == KCR_OK ? 1 : 0;
             r.chain_rc = rc;
         }
+        if (verify_tsa && r.has_tsa) {
+            if (!tsa_token.n) {
+                r.tsa_ok = 0;
+                r.tsa_rc = KCR_CADEST_FAILED;
+            } else {
+                Vec<const Cert*> tpool;
+                for (size_t i = 0; i < certs.n; ++i) tpool.push(certs.d[i]);
+                for (size_t i = 0; i < pool_n; ++i) tpool.push(pool[i]);
+                i64 gt = 0;
+                u32 trc = KCR_OK;
+                bool tok_ok = tsa_verify_token(tsa_token, sig.val, anchors, anchors_n, tpool.d, tpool.n,
+                                               check_time, chain_flags, gt, trc);
+                r.tsa_ok = tok_ok ? 1 : 0;
+                r.tsa_rc = tok_ok ? KCR_OK : trc;
+                if (gt != 0) { r.has_tsa_time = true; r.tsa_time = gt; }
+            }
+        }
         if (check_time != 0) r.time_ok = (check_time >= cert->not_before && check_time <= cert->not_after) ? 1 : 0;
-        bool ok = r.digest_ok == 1 && r.signature_ok == 1 && r.chain_ok != 0 && r.time_ok != 0;
+        bool ok = r.digest_ok == 1 && r.signature_ok == 1 && r.chain_ok != 0 && r.time_ok != 0 && r.tsa_ok != 0;
         r.state = ok ? "ok" : "failed";
         signers.push(r);
     }
@@ -456,7 +478,7 @@ struct SignerParts {
 };
 
 // Строит SignerInfo для подписи значения content_digest (хэш содержимого тем же алгоритмом, что у ключа).
-static bool build_signer_info(const SignKey& key, Span content_digest, i64 stime, SignerParts& out) {
+static bool build_signer_info(const SignKey& key, Span content_digest, i64 stime, const CmsSignOptions& opt, SignerParts& out) {
     if (!key.cert) return false;
     const Cert& cert = *key.cert;
     bool gost = key.type == KEY_GOST2015;
@@ -505,6 +527,21 @@ static bool build_signer_info(const SignKey& key, Span content_digest, i64 stime
     Bytes signature;
     if (!sign_digest(key, Span(sdg, sdn), signature)) return false;
 
+    Bytes uattr_tsa;
+    if (opt.with_tsa) {
+        Bytes tsa_tok;
+        i64 gt = 0;
+        u32 trc = KCR_OK;
+        if (!tsa_request_token(opt.tsa_url, opt.tsa_proxy, key, signature.span(), tsa_tok, gt, trc)) {
+            if (opt.tsa_err) *opt.tsa_err = trc;
+            return false;
+        }
+        if (!make_attr(OID_TIMESTAMP_TOKEN, tsa_tok.span(), uattr_tsa)) {
+            if (opt.tsa_err) *opt.tsa_err = KCR_MEMORY_ERROR;
+            return false;
+        }
+    }
+
     DerOut o;
     o.begin(T_SEQUENCE);
     o.integer_u64(1);
@@ -516,6 +553,11 @@ static bool build_signer_info(const SignKey& key, Span content_digest, i64 stime
     o.begin(0xA0); o.raw(attrs_sorted.span()); o.end();
     o.begin(T_SEQUENCE); o.oid(sig_oid); o.null(); o.end();
     o.octets(signature.span());
+    if (uattr_tsa.n) {
+        o.begin(0xA1);
+        o.raw(uattr_tsa.span());
+        o.end();
+    }
     o.end();
     if (!o.ok()) return false;
     out.signer_info = static_cast<Bytes&&>(o.b);
@@ -538,7 +580,7 @@ bool cms_sign(const SignKey& key, Span data, const CmsSignOptions& opt, Bytes& o
     }
     i64 stime = opt.signing_time ? opt.signing_time : plat_unix_time();
     SignerParts sp;
-    if (!build_signer_info(key, digest, stime, sp)) return false;
+    if (!build_signer_info(key, digest, stime, opt, sp)) return false;
     bool detached = opt.detached || opt.precomputed_digest.n;
 
     DerOut o;
@@ -608,7 +650,7 @@ bool cms_add_signer(Span existing_cms, const SignKey& key, Span detached_data, c
     HashAlg alg;
     if (!hash_key_data(key, content.span(), dg, dn, alg)) return false;
     SignerParts sp;
-    if (!build_signer_info(key, Span(dg, dn), opt.signing_time ? opt.signing_time : plat_unix_time(), sp)) return false;
+    if (!build_signer_info(key, Span(dg, dn), opt.signing_time ? opt.signing_time : plat_unix_time(), opt, sp)) return false;
 
     // digestAlgorithms: старые + новый (если ещё нет)
     Bytes new_alg;

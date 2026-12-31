@@ -8,16 +8,10 @@
 #include "hash.h"
 #include "legacy.h"
 #include "plat.h"
+#include "tsa.h"
 #include "xmldsig.h"
 
 namespace nek {
-
-enum : u32 {
-    KCR_CADESBES_FAILED = KCR_BASE + 0x48,
-    KCR_NOTSATOKEN_ = KCR_BASE + 0x4a,
-    KCR_CRLEXPIRED = KCR_BASE + 0x5d,
-    KCR_TSACREATEQUERY = KCR_BASE + 0x44,
-};
 
 static const char* const kPemCms = "CMS";
 
@@ -79,9 +73,27 @@ void Kalkan::Finalize() {
     key_.reset();
     has_key_ = false;
     clear_certs();
+    tsa_url_.reset();
+    proxy_mode_ = PROXY_SYSTEM;
+    proxy_auth_ = false;
+    proxy_addr_.reset();
+    proxy_port_.reset();
+    proxy_user_.reset();
+    proxy_pass_.reset();
     inited_ = false;
     last_code_ = 0;
     log_.clear();
+}
+
+HttpProxy Kalkan::make_proxy() const {
+    HttpProxy p;
+    p.mode = proxy_mode_;
+    p.auth = proxy_auth_;
+    p.addr = proxy_addr_.span();
+    p.port = proxy_port_.span();
+    p.user = proxy_user_.span();
+    p.pass = proxy_pass_.span();
+    return p;
 }
 
 // ---- разбор входов и кодирование выходов -------------------------------------------------------------
@@ -378,10 +390,22 @@ u32 Kalkan::SignHash(Span alias, u32 flags, Span hash, Bytes& out) {
     if (cms) {
         u32 rc = check_signer(key_, flags, false);       // как у KalkanCrypt: SignHash не требует загруженных УЦ
         if (rc) return rc;
+        HttpProxy prx = make_proxy();
+        u32 tsa_rc = KCR_OK;
         CmsSignOptions o;
         o.precomputed_digest = h.span();
+        if (flags & KC_WITH_TIMESTAMP) {
+            o.with_tsa = true;
+            o.tsa_url = tsa_url_.span();
+            o.tsa_proxy = &prx;
+            o.tsa_err = &tsa_rc;
+        }
         Bytes der;
-        if (!cms_sign(key_, Span(), o, der)) return fail(KCR_SIGNHASH_ERROR, "Sign hash", "unable to sign hash");
+        if (!cms_sign(key_, Span(), o, der)) {
+            if (tsa_rc != KCR_OK) return fail(tsa_rc, "Get TSA token", tsa_rc == KCR_HTTPERROR ? "Unable to connect to server" : "FAILED");
+            return fail(KCR_SIGNHASH_ERROR, "Sign hash", "unable to sign hash");
+        }
+        if (flags & KC_WITH_TIMESTAMP) note("Get TSA token");
         encode_out(der.span(), flags, true, out);
         note("Sign hash");
         return KCR_OK;
@@ -413,17 +437,31 @@ u32 Kalkan::SignData(Span alias, u32 flags, Span in, Span in_sign, Bytes& out) {
         note("Sign Data");
         return KCR_OK;
     }
-    if (flags & KC_WITH_TIMESTAMP) return fail(KCR_HTTPERROR, "Sign Data", "timestamp (TSA) requests are not available in this build");
+    HttpProxy prx = make_proxy();
+    u32 tsa_rc = KCR_OK;
     CmsSignOptions o;
     o.detached = (flags & KC_DETACHED_DATA) != 0;
     o.with_cert = true;
+    if (flags & KC_WITH_TIMESTAMP) {
+        o.with_tsa = true;
+        o.tsa_url = tsa_url_.span();
+        o.tsa_proxy = &prx;
+        o.tsa_err = &tsa_rc;
+    }
     Bytes der;
     if (in_sign.n) {
         Bytes existing;
         rc = decode_input(in_sign, (flags & (KC_IN_PEM | KC_IN_BASE64 | KC_IN_DER)) | ((flags & KC_IN2_BASE64) ? KC_IN_BASE64 : 0), true, existing, "Sign Data");
         if (rc) return rc;
-        if (!cms_add_signer(existing.span(), key_, data.span(), o, der)) return fail(KCR_SIGN_ERROR, "Sign Data", "unable to add signature");
-    } else if (!cms_sign(key_, data.span(), o, der)) return fail(KCR_SIGN_ERROR, "Sign Data", "unable to generate signature");
+        if (!cms_add_signer(existing.span(), key_, data.span(), o, der)) {
+            if (tsa_rc != KCR_OK) return fail(tsa_rc, "Get TSA token", tsa_rc == KCR_HTTPERROR ? "Unable to connect to server" : "FAILED");
+            return fail(KCR_SIGN_ERROR, "Sign Data", "unable to add signature");
+        }
+    } else if (!cms_sign(key_, data.span(), o, der)) {
+        if (tsa_rc != KCR_OK) return fail(tsa_rc, "Get TSA token", tsa_rc == KCR_HTTPERROR ? "Unable to connect to server" : "FAILED");
+        return fail(KCR_SIGN_ERROR, "Sign Data", "unable to generate signature");
+    }
+    if (flags & KC_WITH_TIMESTAMP) note("Get TSA token");
     encode_out(der.span(), flags, true, out);
     note("Sign Data");
     return KCR_OK;
@@ -513,7 +551,8 @@ u32 Kalkan::VerifyData(Span alias, u32 flags, Span in_data, Span in_sign, int ce
         u32 sr = KCR_OK;
         if (r.state[0] == 'o' && r.state[1] == 'k') {
             if (r.cades_ok == 0) sr = KCR_CADESBES_FAILED;
-        } else if (r.chain_ok == 0) sr = r.chain_rc ? r.chain_rc : KCR_CACERTNOTFOUND;
+        } else if (r.tsa_ok == 0) sr = r.tsa_rc ? r.tsa_rc : KCR_CADEST_FAILED;
+        else if (r.chain_ok == 0) sr = r.chain_rc ? r.chain_rc : KCR_CACERTNOTFOUND;
         else if (r.time_ok == 0) sr = KCR_CERTTIMEINVALID;
         else if (r.digest_ok == 0 || r.signature_ok == 0) sr = KC_ERR_CMS_VERIFY;
         else if (r.state[0] == 'n' && r.state[1] == 'o' && r.state[3] == 'c') sr = KCR_CERTNOTFOUND;     // no_certificate
@@ -523,10 +562,15 @@ u32 Kalkan::VerifyData(Span alias, u32 flags, Span in_data, Span in_sign, int ce
         info.push('\n');
         if (sr == KCR_OK) {
             if (r.cades_ok == 1) info.append_str("- CAdES-BES: verify signer certificate hash - OK.\n");
+            if (r.tsa_ok == 1) info.append_str("- CAdES-T: verify TSA token - OK.\n");
             info.append_str("Verify - OK\n");
         } else {
             if (sr == KC_ERR_CMS_VERIFY) info.append_str("error:2E09A09E:CMS routines:CMS_SignerInfo_verify_content:verification failure");
             else if (sr == KCR_CADESBES_FAILED) info.append_str("- CAdES-BES: verify signer certificate hash - FAILED.\n");
+            else if (r.tsa_ok == 0) {
+                if (r.cades_ok == 1) info.append_str("- CAdES-BES: verify signer certificate hash - OK.\n");
+                info.append_str("- CAdES-T: verify TSA token - FAILED.\n");
+            }
             info.append_str("CMS Verify - FAILED.\n");
             if (result == KCR_OK) result = sr;
         }
@@ -561,7 +605,7 @@ u32 Kalkan::GetCertFromCms(Span cms, u32 flags, int sign_id, Bytes& out) {
     if (rc) return rc;
     CmsMessage m;
     if (!m.parse(sig.span())) return fail(KCR_UNKNOWN_CMS_FORMAT, "Load CMS", "unknown CMS format");
-    m.verify(0, 0, 0, 0, 0, 0, CHAIN_NO_TIME);          // только сопоставление подписантов и сертификатов
+    m.verify(0, 0, 0, 0, 0, 0, CHAIN_NO_TIME, false);          // только сопоставление подписантов и сертификатов
     size_t k = sign_id <= 1 ? 0 : (size_t)sign_id - 1;
     if (k >= m.signers.n || m.signers[k].cert_index < 0) return fail(KCR_CERTNOTFOUND, "Get certificate from CMS", "user certificate not found");
     return encode_cert(*m.certs.d[m.signers[k].cert_index], flags, out);
@@ -575,10 +619,10 @@ u32 Kalkan::GetTimeFromSig(Span data, u32 flags, int sig_id, i64& unix_time) {
     if (rc) return rc;
     CmsMessage m;
     if (!m.parse(sig.span())) return fail(KCR_UNKNOWN_CMS_FORMAT, "Load CMS", "unknown CMS format");
-    m.verify(0, 0, 0, 0, 0, 0, CHAIN_NO_TIME);
+    m.verify(0, 0, 0, 0, 0, 0, CHAIN_NO_TIME, false);
     size_t k = sig_id <= 1 ? 0 : (size_t)sig_id - 1;
     if (k < m.signers.n && m.signers[k].has_tsa_time) { unix_time = m.signers[k].tsa_time; return KCR_OK; }
-    return fail(KCR_NOTSATOKEN_, "Get time from signature", "no TSA token found in signature");
+    return fail(KCR_NOTSATOKEN, "Get time from signature", "no TSA token found in signature");
 }
 
 // ---- XML --------------------------------------------------------------------------------------------------------------
@@ -701,7 +745,23 @@ u32 Kalkan::TsaSetUrl(Span url) {
 }
 
 u32 Kalkan::SetProxy(u32 flags, Span addr, Span port, Span user, Span pass) {
-    (void)flags; (void)addr; (void)port; (void)user; (void)pass;
+    proxy_addr_.clear();
+    proxy_port_.clear();
+    proxy_user_.clear();
+    proxy_pass_.clear();
+    proxy_auth_ = false;
+    if (flags & KC_PROXY_ON) {
+        proxy_mode_ = PROXY_MANUAL;
+        proxy_auth_ = (flags & KC_PROXY_AUTH) != 0;
+        if (!proxy_addr_.append(addr) || !proxy_port_.append(port) ||
+            !proxy_user_.append(user) || !proxy_pass_.append(pass)) {
+            return fail(KCR_MEMORY_ERROR, "Set proxy", "memory error");
+        }
+    } else if (flags & KC_PROXY_OFF) {
+        proxy_mode_ = PROXY_NONE;
+    } else {
+        proxy_mode_ = PROXY_SYSTEM;
+    }
     return KCR_OK;
 }
 
@@ -749,7 +809,13 @@ const char* kc_error_text(u32 code) {
         case KCR_SIGNHASH_ERROR: return "Не удалось подписать хэшированные данные";
         case KCR_CACERTNOTFOUND: return "Не найден сертификат УЦ в хранилище сертификатов";
         case KCR_CERTTIMEINVALID: return "Срок действия сертификата истек либо еще не наступил";
-        case KCR_NOTSATOKEN_: return "В подписи не присутствует метка TSA";
+        case KCR_TSACREATEQUERY: return "Не удалось создать запрос метки времени TSA";
+        case KCR_CREATENONCE: return "Не удалось сгенерировать nonce для запроса TSA";
+        case KCR_HTTPERROR: return "Ошибка сетевого соединения HTTP/TSA";
+        case KCR_CADESBES_FAILED: return "Ошибка проверки CAdES-BES";
+        case KCR_CADEST_FAILED: return "Ошибка проверки метки времени CAdES-T";
+        case KCR_NOTSATOKEN: return "В подписи не присутствует метка TSA";
+        case KCR_VERIFY_TS_HASH: return "Хэш в метке времени TSA не совпадает с подписью";
         case KCR_INVALID_DIGEST_LEN: return "Неправильная длина хэша";
         case KCR_LIBRARYNOTINITIALIZED: return "Библиотека не инициализирована";
         case KCR_PARAM_ERROR: return "Некорректные входные данные";

@@ -3,7 +3,23 @@
 
 namespace nek {
 
-typedef unsigned __int128 u128;
+static inline u64 mul64x64(u64 a, u64 b, u64& hi) {
+#ifdef __SIZEOF_INT128__
+    unsigned __int128 p = (unsigned __int128)a * b;
+    hi = (u64)(p >> 64);
+    return (u64)p;
+#else
+    u64 al = (u32)a, ah = a >> 32;
+    u64 bl = (u32)b, bh = b >> 32;
+    u64 p0 = al * bl;
+    u64 p1 = al * bh;
+    u64 p2 = ah * bl;
+    u64 p3 = ah * bh;
+    u64 mid = (p0 >> 32) + (u32)p1 + (u32)p2;
+    hi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+    return (p0 & 0xFFFFFFFFULL) | (mid << 32);
+#endif
+}
 
 void bn_zero(u64* r, int n) { for (int i = 0; i < n; ++i) r[i] = 0; }
 void bn_copy(u64* r, const u64* a, int n) { for (int i = 0; i < n; ++i) r[i] = a[i]; }
@@ -25,9 +41,12 @@ int bn_cmp(const u64* a, const u64* b, int n) {
 u64 bn_add(u64* r, const u64* a, const u64* b, int n) {
     u64 carry = 0;
     for (int i = 0; i < n; ++i) {
-        u128 s = (u128)a[i] + b[i] + carry;
-        r[i] = (u64)s;
-        carry = (u64)(s >> 64);
+        u64 s1 = a[i] + b[i];
+        u64 c1 = s1 < a[i] ? 1 : 0;
+        u64 s2 = s1 + carry;
+        u64 c2 = s2 < s1 ? 1 : 0;
+        r[i] = s2;
+        carry = c1 + c2;
     }
     return carry;
 }
@@ -35,9 +54,13 @@ u64 bn_add(u64* r, const u64* a, const u64* b, int n) {
 u64 bn_sub(u64* r, const u64* a, const u64* b, int n) {
     u64 borrow = 0;
     for (int i = 0; i < n; ++i) {
-        u128 d = (u128)a[i] - b[i] - borrow;
-        r[i] = (u64)d;
-        borrow = (u64)(d >> 64) & 1;
+        u64 ai = a[i], bi = b[i];
+        u64 d1 = ai - bi;
+        u64 b1 = ai < bi ? 1 : 0;
+        u64 d2 = d1 - borrow;
+        u64 b2 = d1 < borrow ? 1 : 0;
+        r[i] = d2;
+        borrow = b1 + b2;
     }
     return borrow;
 }
@@ -88,9 +111,14 @@ void bn_mul_full(u64* r, const u64* a, int na, const u64* b, int nb) {
     for (int i = 0; i < na; ++i) {
         u64 carry = 0;
         for (int j = 0; j < nb; ++j) {
-            u128 t = (u128)a[i] * b[j] + r[i + j] + carry;
-            r[i + j] = (u64)t;
-            carry = (u64)(t >> 64);
+            u64 hi = 0;
+            u64 lo = mul64x64(a[i], b[j], hi);
+            u64 s1 = lo + r[i + j];
+            if (s1 < lo) ++hi;
+            u64 s2 = s1 + carry;
+            if (s2 < s1) ++hi;
+            r[i + j] = s2;
+            carry = hi;
         }
         r[i + nb] = carry;
     }
@@ -142,6 +170,15 @@ void mont_neg(const Mont& c, u64* r, const u64* a) {
     bn_sub(r, c.m, a, c.n);
 }
 
+static inline u64 mul_add(u64 a, u64 b, u64 c1, u64 c2, u64& hi) {
+    u64 lo = mul64x64(a, b, hi);
+    u64 s1 = lo + c1;
+    if (s1 < lo) ++hi;
+    u64 s2 = s1 + c2;
+    if (s2 < s1) ++hi;
+    return s2;
+}
+
 void mont_mul(const Mont& c, u64* r, const u64* a, const u64* b) {
     const int n = c.n;
     u64 t[BN_MAX + 2];
@@ -149,24 +186,27 @@ void mont_mul(const Mont& c, u64* r, const u64* a, const u64* b) {
     for (int i = 0; i < n; ++i) {
         u64 carry = 0;
         for (int j = 0; j < n; ++j) {
-            u128 s = (u128)a[j] * b[i] + t[j] + carry;
-            t[j] = (u64)s;
-            carry = (u64)(s >> 64);
+            u64 hi = 0;
+            t[j] = mul_add(a[j], b[i], t[j], carry, hi);
+            carry = hi;
         }
-        u128 s = (u128)t[n] + carry;
-        t[n] = (u64)s;
-        t[n + 1] = (u64)(s >> 64);
+        u64 s = t[n] + carry;
+        u64 sc = s < t[n] ? 1 : 0;
+        t[n] = s;
+        t[n + 1] = sc;
         u64 mi = t[0] * c.m0inv;
-        u128 s0 = (u128)c.m[0] * mi + t[0];
-        carry = (u64)(s0 >> 64);
+        u64 hi0 = 0;
+        (void)mul_add(c.m[0], mi, t[0], 0, hi0);
+        carry = hi0;
         for (int j = 1; j < n; ++j) {
-            u128 sj = (u128)c.m[j] * mi + t[j] + carry;
-            t[j - 1] = (u64)sj;
-            carry = (u64)(sj >> 64);
+            u64 hij = 0;
+            t[j - 1] = mul_add(c.m[j], mi, t[j], carry, hij);
+            carry = hij;
         }
-        u128 sn = (u128)t[n] + carry;
-        t[n - 1] = (u64)sn;
-        t[n] = t[n + 1] + (u64)(sn >> 64);
+        u64 sn = t[n] + carry;
+        u64 snc = sn < t[n] ? 1 : 0;
+        t[n - 1] = sn;
+        t[n] = t[n + 1] + snc;
         t[n + 1] = 0;
     }
     // t < 2m; вычесть m при необходимости

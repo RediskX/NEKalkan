@@ -272,24 +272,24 @@ public:
     Component() : platform_(0), mem_(0), enc_(ENC_UTF8) {}
     ~Component() override {}
 
-    bool Init(void* disp) override { platform_ = (IAddInDefBase*)disp; return true; }
-    bool setMemManager(void* mem) override { mem_ = (IMemoryManager*)mem; return mem_ != 0; }
-    long GetInfo() override { return 2000; }
-    void Done() override {
+    bool ADDIN_API Init(void* disp) override { platform_ = (IAddInDefBase*)disp; return true; }
+    bool ADDIN_API setMemManager(void* mem) override { mem_ = (IMemoryManager*)mem; return mem_ != 0; }
+    long ADDIN_API GetInfo() override { return 2000; }
+    void ADDIN_API Done() override {
         st_.kc.Finalize();              // затереть ключ и сертификаты
         platform_ = 0;
         mem_ = 0;                       // после Done() платформа вправе освободить менеджер памяти
     }
 
-    bool RegisterExtensionAs(WCHAR_T** name) override {
+    bool ADDIN_API RegisterExtensionAs(WCHAR_T** name) override {
         if (!name) return false;
         *name = NativeHost::alloc_wstr(mem_, (const u16*)kExtensionName, wlen(kExtensionName));
         return *name != 0;
     }
 
     // ---- свойства: константы KC_*/KCR_*/WRAP_* (только чтение)
-    long GetNProps() override { return API_CONST_COUNT; }
-    long FindProp(const WCHAR_T* name) override {
+    long ADDIN_API GetNProps() override { return API_CONST_COUNT; }
+    long ADDIN_API FindProp(const WCHAR_T* name) override {
         if (!name) return -1;
         size_t n = wlen(name);
         for (int i = 0; i < API_CONST_COUNT; ++i) {
@@ -300,12 +300,12 @@ public:
         }
         return -1;
     }
-    const WCHAR_T* GetPropName(long num, long) override {
+    const WCHAR_T* ADDIN_API GetPropName(long num, long) override {
         const char* cn; i32 cv;
         if (!api_const((int)num, &cn, &cv)) return 0;
         return alloc_ascii(cn);
     }
-    bool GetPropVal(const long num, tVariant* v) override {
+    bool ADDIN_API GetPropVal(const long num, tVariant* v) override {
         const char* cn; i32 cv;
         if (!v || !api_const((int)num, &cn, &cv)) return false;
         var_init(v);
@@ -313,13 +313,13 @@ public:
         v->vt = VTYPE_I4;
         return true;
     }
-    bool SetPropVal(const long, tVariant*) override { return false; }
-    bool IsPropReadable(const long num) override { return num >= 0 && num < API_CONST_COUNT; }
-    bool IsPropWritable(const long) override { return false; }
+    bool ADDIN_API SetPropVal(const long, tVariant*) override { return false; }
+    bool ADDIN_API IsPropReadable(const long num) override { return num >= 0 && num < API_CONST_COUNT; }
+    bool ADDIN_API IsPropWritable(const long) override { return false; }
 
     // ---- методы
-    long GetNMethods() override { return API_METHOD_COUNT; }
-    long FindMethod(const WCHAR_T* name) override {
+    long ADDIN_API GetNMethods() override { return API_METHOD_COUNT; }
+    long ADDIN_API FindMethod(const WCHAR_T* name) override {
         if (!name) return -1;
         size_t n = wlen(name);
         for (int i = 0; i < API_METHOD_COUNT; ++i) {
@@ -329,16 +329,16 @@ public:
         }
         return -1;
     }
-    const WCHAR_T* GetMethodName(const long num, const long alias) override {
+    const WCHAR_T* ADDIN_API GetMethodName(const long num, const long alias) override {
         if (num < 0 || num >= API_METHOD_COUNT) return 0;
         Vec<u16> w;
         if (!utf8_to_utf16(Span(alias == 1 ? API_METHODS[num].ru : API_METHODS[num].en), w)) return 0;
         return NativeHost::alloc_wstr(mem_, w.d, w.n);
     }
-    long GetNParams(const long num) override {
+    long ADDIN_API GetNParams(const long num) override {
         return (num >= 0 && num < API_METHOD_COUNT) ? API_METHODS[num].nparams : 0;
     }
-    bool GetParamDefValue(const long num, const long p, tVariant* v) override {
+    bool ADDIN_API GetParamDefValue(const long num, const long p, tVariant* v) override {
         if (!v) return false;
         if (num >= 0 && num < API_METHOD_COUNT && api_param_has_default((int)num, (int)p)) {
             WCHAR_T* s = NativeHost::alloc_wstr(mem_, 0, 0);
@@ -352,9 +352,9 @@ public:
         var_init(v);
         return false;
     }
-    bool HasRetVal(const long num) override { return num >= 0 && num < API_METHOD_COUNT; }
+    bool ADDIN_API HasRetVal(const long num) override { return num >= 0 && num < API_METHOD_COUNT; }
 
-    bool CallAsProc(const long num, tVariant* params, const long n) override {
+    bool ADDIN_API CallAsProc(const long num, tVariant* params, const long n) override {
         tVariant dummy;
         var_init(&dummy);
         bool ok = CallAsFunc(num, &dummy, params, n);
@@ -362,7 +362,7 @@ public:
         return ok;
     }
 
-    bool CallAsFunc(const long num, tVariant* ret, tVariant* params, const long n) override {
+    bool ADDIN_API CallAsFunc(const long num, tVariant* ret, tVariant* params, const long n) override {
         if (!ret || num < 0 || num >= API_METHOD_COUNT) return false;
         var_init(ret);
         NativeHost host(mem_, enc_, params, n, ret);
@@ -392,8 +392,8 @@ public:
         return true;
     }
 
-    void SetLocale(const WCHAR_T*) override {}
-    void SetUserInterfaceLanguageCode(const WCHAR_T*) override {}
+    void ADDIN_API SetLocale(const WCHAR_T*) override {}
+    void ADDIN_API SetUserInterfaceLanguageCode(const WCHAR_T*) override {}
 
 private:
     IAddInDefBase* platform_;
@@ -432,9 +432,9 @@ private:
 
 extern "C" {
 
-__declspec(dllexport) const WCHAR_T* GetClassNames() { return nek::kClassNames; }
+NEK_EXPORT const WCHAR_T* GetClassNames() { return nek::kClassNames; }
 
-__declspec(dllexport) long GetClassObject(const WCHAR_T*, IComponentBase** pIntf) {
+NEK_EXPORT long GetClassObject(const WCHAR_T*, IComponentBase** pIntf) {
     // Имя класса не проверяем: платформа в некоторых режимах передаёт идентификатор подключения, а не имя класса.
     if (!pIntf) return 0;
     if (*pIntf) return 1;
@@ -444,7 +444,7 @@ __declspec(dllexport) long GetClassObject(const WCHAR_T*, IComponentBase** pIntf
     return 1;
 }
 
-__declspec(dllexport) long DestroyObject(IComponentBase** pIntf) {
+NEK_EXPORT long DestroyObject(IComponentBase** pIntf) {
     if (!pIntf || !*pIntf) return 1;
     nek::Component* c = static_cast<nek::Component*>(*pIntf);
     c->~Component();
@@ -453,10 +453,10 @@ __declspec(dllexport) long DestroyObject(IComponentBase** pIntf) {
     return 0;
 }
 
-__declspec(dllexport) AppCapabilities SetPlatformCapabilities(const AppCapabilities capabilities) {
+NEK_EXPORT AppCapabilities SetPlatformCapabilities(const AppCapabilities capabilities) {
     return capabilities <= eAppCapabilitiesLast ? capabilities : eAppCapabilitiesLast;
 }
 
-__declspec(dllexport) AttachType GetAttachType() { return eCanAttachAny; }
+NEK_EXPORT AttachType GetAttachType() { return eCanAttachAny; }
 
 }  // extern "C"

@@ -8,7 +8,7 @@
 
 namespace nek {
 
-#define NEK_VERSION "1.0.0"
+#define NEK_VERSION "1.1.0"
 
 struct MethodInfo {
     const char* en;

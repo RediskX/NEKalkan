@@ -1,0 +1,26 @@
+LIBRARY KERNEL32.dll
+EXPORTS
+GetProcessHeap@0
+HeapAlloc@12
+HeapReAlloc@16
+HeapFree@12
+CreateFileW@28
+ReadFile@20
+WriteFile@20
+GetFileSizeEx@8
+CloseHandle@4
+GetFileAttributesW@4
+GetSystemTimeAsFileTime@4
+OutputDebugStringA@4
+OutputDebugStringW@4
+MultiByteToWideChar@24
+WideCharToMultiByte@32
+FileTimeToSystemTime@8
+SystemTimeToTzSpecificLocalTime@12
+VirtualAlloc@16
+VirtualProtect@16
+VirtualFree@12
+LoadLibraryW@4
+GetProcAddress@8
+FreeLibrary@4
+GetLastError@0

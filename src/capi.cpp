@@ -14,46 +14,52 @@
 #include "api1c.h"
 #include "plat.h"
 
+#ifdef _WIN32
+#define NEK_EXPORT __declspec(dllexport)
+#else
+#define NEK_EXPORT __attribute__((visibility("default")))
+#endif
+
 using namespace nek;
 
 extern "C" {
 
-__declspec(dllexport) const char* nek_version() { return "NEKalkan 0.1.0"; }
+NEK_EXPORT const char* nek_version() { return "NEKalkan 0.1.0"; }
 
 // alg: 1=SHA1 2=SHA256 3=SHA384 4=SHA512 5=Streebog256 6=Streebog512
-__declspec(dllexport) int nek_hash(int alg, const u8* data, size_t len, u8* out) {
+NEK_EXPORT int nek_hash(int alg, const u8* data, size_t len, u8* out) {
     if (!hash_size((HashAlg)alg)) return -1;
     hash_data((HashAlg)alg, data, len, out);
     return (int)hash_size((HashAlg)alg);
 }
 
-__declspec(dllexport) int nek_hmac(int alg, const u8* key, size_t klen, const u8* data, size_t len, u8* out) {
+NEK_EXPORT int nek_hmac(int alg, const u8* key, size_t klen, const u8* data, size_t len, u8* out) {
     if (!hash_size((HashAlg)alg)) return -1;
     hmac((HashAlg)alg, Span(key, klen), Span(data, len), out);
     return (int)hash_size((HashAlg)alg);
 }
 
 // ---- ГОСТ Р 34.10 ----
-__declspec(dllexport) int nek_gost_verify(int size, const u8* pub_le, const u8* digest, size_t dlen, const u8* sig_le) {
+NEK_EXPORT int nek_gost_verify(int size, const u8* pub_le, const u8* digest, size_t dlen, const u8* sig_le) {
     const GostCurve* c = gost_curve(size);
     return c && gost3410_verify(c, Span(pub_le, 2 * size), Span(digest, dlen), Span(sig_le, 2 * size)) ? 1 : 0;
 }
-__declspec(dllexport) int nek_gost_sign(int size, const u8* priv_be, const u8* digest, size_t dlen, u8* sig_le) {
+NEK_EXPORT int nek_gost_sign(int size, const u8* priv_be, const u8* digest, size_t dlen, u8* sig_le) {
     const GostCurve* c = gost_curve(size);
     return c && gost3410_sign(c, Span(priv_be, size), Span(digest, dlen), sig_le) ? 1 : 0;
 }
-__declspec(dllexport) int nek_gost_sign_k(int size, const u8* priv_be, const u8* digest, size_t dlen, const u8* k_be, u8* sig_le) {
+NEK_EXPORT int nek_gost_sign_k(int size, const u8* priv_be, const u8* digest, size_t dlen, const u8* k_be, u8* sig_le) {
     const GostCurve* c = gost_curve(size);
     return c && gost3410_sign_k(c, Span(priv_be, size), Span(digest, dlen), Span(k_be, size), sig_le) ? 1 : 0;
 }
-__declspec(dllexport) int nek_gost_public(int size, const u8* priv_be, u8* xy_be) {
+NEK_EXPORT int nek_gost_public(int size, const u8* priv_be, u8* xy_be) {
     const GostCurve* c = gost_curve(size);
     return c && gost3410_public_be(c, Span(priv_be, size), xy_be) ? 1 : 0;
 }
 
 
 // ---- шифры (расшифрование CBC): kind 1=DES 2=3DES 3=RC2 4=AES; effective_bits — для RC2 ----
-__declspec(dllexport) int nek_cbc_decrypt(int kind, const u8* key, size_t klen, int effective_bits,
+NEK_EXPORT int nek_cbc_decrypt(int kind, const u8* key, size_t klen, int effective_bits,
                                           const u8* iv, size_t ivlen, const u8* in, size_t n, u8* out) {
     switch (kind) {
         case 1: return des_cbc_decrypt(Span(key, klen), Span(iv, ivlen), Span(in, n), out) ? 1 : 0;
@@ -65,11 +71,11 @@ __declspec(dllexport) int nek_cbc_decrypt(int kind, const u8* key, size_t klen, 
 }
 
 // ---- RSA ----
-__declspec(dllexport) int nek_rsa_verify(const u8* n, size_t nl, const u8* e, size_t el, int alg,
+NEK_EXPORT int nek_rsa_verify(const u8* n, size_t nl, const u8* e, size_t el, int alg,
                                          const u8* digest, size_t dl, const u8* sig, size_t sl) {
     return rsa_pkcs1_verify(Span(n, nl), Span(e, el), (HashAlg)alg, Span(digest, dl), Span(sig, sl)) ? 1 : 0;
 }
-__declspec(dllexport) int nek_rsa_sign(const u8* n, size_t nl, const u8* e, size_t el, const u8* p, size_t pl,
+NEK_EXPORT int nek_rsa_sign(const u8* n, size_t nl, const u8* e, size_t el, const u8* p, size_t pl,
                                        const u8* q, size_t ql, const u8* dp, size_t dpl, const u8* dq, size_t dql,
                                        const u8* qi, size_t qil, int alg, const u8* digest, size_t dl, u8* sig_out) {
     RsaPrivKey k;
@@ -84,7 +90,7 @@ __declspec(dllexport) int nek_rsa_sign(const u8* n, size_t nl, const u8* e, size
 
 // ---- сертификаты ----
 // Свойство KC_CERTPROP_*: возвращает длину (≥0), или -(код ошибки KCR)
-__declspec(dllexport) int nek_cert_info(const u8* der, size_t n, u32 prop, u8* out, size_t cap) {
+NEK_EXPORT int nek_cert_info(const u8* der, size_t n, u32 prop, u8* out, size_t cap) {
     Cert c;
     if (!c.load(Span(der, n))) return -(int)KCR_CERT_PARSE_ERROR;
     Bytes b;
@@ -94,13 +100,13 @@ __declspec(dllexport) int nek_cert_info(const u8* der, size_t n, u32 prop, u8* o
     memcpy(out, b.p, b.n);
     return (int)b.n;
 }
-__declspec(dllexport) int nek_cert_verify(const u8* der, size_t n, const u8* issuer, size_t m) {
+NEK_EXPORT int nek_cert_verify(const u8* der, size_t n, const u8* issuer, size_t m) {
     Cert c, i;
     if (!c.load(Span(der, n)) || !i.load(Span(issuer, m))) return -1;
     return cert_verify_signature(c, i) ? 1 : 0;
 }
 // цепочка: leaf, pool (массив DER подряд с префиксом длины u32), anchor
-__declspec(dllexport) u32 nek_chain_validate(const u8* leaf, size_t ln, const u8* pool_blob, size_t pool_len,
+NEK_EXPORT u32 nek_chain_validate(const u8* leaf, size_t ln, const u8* pool_blob, size_t pool_len,
                                              const u8* anchor, size_t an, i64 when, u32 flags) {
     Cert c, a;
     if (!c.load(Span(leaf, ln)) || !a.load(Span(anchor, an))) return KCR_CERT_PARSE_ERROR;
@@ -123,7 +129,7 @@ __declspec(dllexport) u32 nek_chain_validate(const u8* leaf, size_t ln, const u8
 
 
 // ---- PKCS#12, CMS, RAW (тестовые обёртки) ----
-__declspec(dllexport) int nek_p12_info(const u8* p12, size_t n, const char* pw, u8* cert_out, size_t cap, u8* key_out, size_t keycap, int* keytype) {
+NEK_EXPORT int nek_p12_info(const u8* p12, size_t n, const char* pw, u8* cert_out, size_t cap, u8* key_out, size_t keycap, int* keytype) {
     SignKey k;
     u32 rc = p12_load(Span(p12, n), Span(pw, cstrlen(pw)), k);
     if (rc) return -(int)(rc & 0xFFFF) - 1;
@@ -133,7 +139,7 @@ __declspec(dllexport) int nek_p12_info(const u8* p12, size_t n, const char* pw, 
     if (key_out && k.type == KEY_GOST2015 && k.gost_priv.n <= keycap) memcpy(key_out, k.gost_priv.p, k.gost_priv.n);
     return (int)k.cert->der.n;
 }
-__declspec(dllexport) int nek_cms_sign_p12(const u8* p12, size_t n, const char* pw, const u8* data, size_t dn,
+NEK_EXPORT int nek_cms_sign_p12(const u8* p12, size_t n, const char* pw, const u8* data, size_t dn,
                                            int detached, int with_cert, u8* out, size_t cap) {
     SignKey k;
     u32 rc = p12_load(Span(p12, n), Span(pw, cstrlen(pw)), k);
@@ -147,7 +153,7 @@ __declspec(dllexport) int nek_cms_sign_p12(const u8* p12, size_t n, const char* 
     memcpy(out, b.p, b.n);
     return (int)b.n;
 }
-__declspec(dllexport) int nek_raw_sign_p12(const u8* p12, size_t n, const char* pw, const u8* data, size_t dn, u8* out, size_t cap) {
+NEK_EXPORT int nek_raw_sign_p12(const u8* p12, size_t n, const char* pw, const u8* data, size_t dn, u8* out, size_t cap) {
     SignKey k;
     u32 rc = p12_load(Span(p12, n), Span(pw, cstrlen(pw)), k);
     if (rc) return -(int)(rc & 0xFFFF) - 1;
@@ -157,13 +163,13 @@ __declspec(dllexport) int nek_raw_sign_p12(const u8* p12, size_t n, const char* 
     memcpy(out, b.p, b.n);
     return (int)b.n;
 }
-__declspec(dllexport) int nek_raw_verify_cert(const u8* cert, size_t cn, const u8* data, size_t dn, const u8* sig, size_t sn, int prehashed) {
+NEK_EXPORT int nek_raw_verify_cert(const u8* cert, size_t cn, const u8* data, size_t dn, const u8* sig, size_t sn, int prehashed) {
     Cert c;
     if (!c.load(Span(cert, cn))) return -1;
     return raw_verify(c, Span(data, dn), Span(sig, sn), prehashed != 0) ? 1 : 0;
 }
 // Сводка по подписантам CMS: по строке на подписанта «state;digest;sig;chain;time;digest_oid;sig_oid;has_time;time;tsa»
-__declspec(dllexport) int nek_cms_verify_summary(const u8* cms, size_t n, const u8* det, size_t dn, int has_det,
+NEK_EXPORT int nek_cms_verify_summary(const u8* cms, size_t n, const u8* det, size_t dn, int has_det,
                                                  const u8* anchor, size_t an, i64 when, char* out, size_t cap) {
     CmsMessage m;
     if (!m.parse(Span(cms, n))) return -1000 - m.fail_line;
@@ -202,7 +208,7 @@ static bool skip_ds_sig(const XNode* n, void*) {
 }
 // flags: 1 = exclusive, 2 = с комментариями, 4 = C14N 1.1, 8 = пропустить все ds:Signature; id — Id элемента (пусто — весь документ);
 // incl — список InclusiveNamespaces через пробел (может быть пусто)
-__declspec(dllexport) int nek_xml_c14n(const u8* xml, size_t n, int flags, const char* id, const char* incl, u8* out, size_t cap) {
+NEK_EXPORT int nek_xml_c14n(const u8* xml, size_t n, int flags, const char* id, const char* incl, u8* out, size_t cap) {
     XDoc d;
     if (!d.parse(Span(xml, n))) return -1;
     C14nOptions o;
@@ -228,7 +234,7 @@ __declspec(dllexport) int nek_xml_c14n(const u8* xml, size_t n, int flags, const
     memcpy(out, b.p, b.n);
     return (int)b.n;
 }
-__declspec(dllexport) int nek_xml_serialize(const u8* xml, size_t n, u8* out, size_t cap) {
+NEK_EXPORT int nek_xml_serialize(const u8* xml, size_t n, u8* out, size_t cap) {
     XDoc d;
     if (!d.parse(Span(xml, n))) return -1;
     Bytes b;
@@ -240,7 +246,7 @@ __declspec(dllexport) int nek_xml_serialize(const u8* xml, size_t n, u8* out, si
 
 
 // ---- XMLDSig (тест) ----
-__declspec(dllexport) int nek_xml_sign_p12(const u8* p12, size_t n, const char* pw, const u8* xml, size_t xn, u32 flags,
+NEK_EXPORT int nek_xml_sign_p12(const u8* p12, size_t n, const char* pw, const u8* xml, size_t xn, u32 flags,
                                            const char* node_id, const char* parent, const char* parent_ns, u8* out, size_t cap) {
     SignKey k;
     u32 rc = p12_load(Span(p12, n), Span(pw, cstrlen(pw)), k);
@@ -259,7 +265,7 @@ __declspec(dllexport) int nek_xml_sign_p12(const u8* p12, size_t n, const char* 
 }
 
 // Сводка: по строке на подпись «номер;id;digest;sig;chain;time;метод». Возвращает длину или -код.
-__declspec(dllexport) int nek_xml_verify_summary(const u8* xml, size_t n, const u8* anchor, size_t an, i64 when, char* out, size_t cap) {
+NEK_EXPORT int nek_xml_verify_summary(const u8* xml, size_t n, const u8* anchor, size_t an, i64 when, char* out, size_t cap) {
     Cert a;
     const Cert* ap[1] = {&a};
     bool use = anchor && an && a.load(Span(anchor, an));
@@ -331,26 +337,26 @@ struct TestHost : ApiHost {
     const char* encoding_name() override { return api_encoding_name(enc); }
 };
 
-__declspec(dllexport) void* nek_api_new() { return new ApiState(); }
-__declspec(dllexport) void nek_api_free(void* h) { delete (ApiState*)h; }
+NEK_EXPORT void* nek_api_new() { return new ApiState(); }
+NEK_EXPORT void nek_api_free(void* h) { delete (ApiState*)h; }
 // Возвращает объект результата (освободить nek_call_free) либо 0, если метод не найден.
-__declspec(dllexport) void* nek_call(void* h, int method, const NekArg* args, int nargs) {
+NEK_EXPORT void* nek_call(void* h, int method, const NekArg* args, int nargs) {
     TestHost* th = new TestHost(args, nargs);
     if (!api_call(*(ApiState*)h, method, *th)) { delete th; return 0; }
     return th;
 }
-__declspec(dllexport) void nek_call_free(void* r) { delete (TestHost*)r; }
+NEK_EXPORT void nek_call_free(void* r) { delete (TestHost*)r; }
 // slot: 0..nargs-1 — BYREF-параметры, -1 — возвращаемое значение
-__declspec(dllexport) int nek_call_kind(void* r, int slot) { return ((TestHost*)r)->slot(slot).kind; }
-__declspec(dllexport) i64 nek_call_int(void* r, int slot) { return ((TestHost*)r)->slot(slot).i; }
-__declspec(dllexport) const u8* nek_call_data(void* r, int slot, size_t* len) {
+NEK_EXPORT int nek_call_kind(void* r, int slot) { return ((TestHost*)r)->slot(slot).kind; }
+NEK_EXPORT i64 nek_call_int(void* r, int slot) { return ((TestHost*)r)->slot(slot).i; }
+NEK_EXPORT const u8* nek_call_data(void* r, int slot, size_t* len) {
     NekSlot& s = ((TestHost*)r)->slot(slot);
     *len = s.b.n;
     return s.b.p;
 }
-__declspec(dllexport) int nek_api_method_count() { return API_METHOD_COUNT; }
-__declspec(dllexport) const char* nek_api_method_name(int i) { return i >= 0 && i < API_METHOD_COUNT ? API_METHODS[i].en : 0; }
+NEK_EXPORT int nek_api_method_count() { return API_METHOD_COUNT; }
+NEK_EXPORT const char* nek_api_method_name(int i) { return i >= 0 && i < API_METHOD_COUNT ? API_METHODS[i].en : 0; }
 
 }
 
-extern "C" __declspec(dllexport) long nek_live_allocs() { return nek::plat_live_allocs(); }
+extern "C" NEK_EXPORT long nek_live_allocs() { return nek::plat_live_allocs(); }

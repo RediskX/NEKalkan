@@ -1,0 +1,83 @@
+name: Build NEKalkan (Windows x64/x86, Linux x64, macOS)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Windows x64 and x86 (with Guard)
+        shell: pwsh
+        run: |
+          $llvm = 'C:\Program Files\LLVM\bin'
+          if (-not (Test-Path "$llvm\clang++.exe")) {
+            choco install llvm --no-progress -y
+          }
+          .\tools\build.ps1 -LlvmBin $llvm -All -Guard
+      - name: Smoke test Windows x64
+        shell: pwsh
+        run: |
+          python -c "import ctypes; d=ctypes.CDLL(r'out\NEKalkan_test.dll'); d.nek_version.restype=ctypes.c_char_p; print('x64:', d.nek_version().decode())"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-windows
+          path: |
+            out/NEKalkan.dll
+            out/NEKalkan32.dll
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Linux x86_64
+        run: |
+          chmod +x tools/build_unix.sh
+          ./tools/build_unix.sh --guard
+      - name: Smoke test Linux x86_64 (including hash + TSA)
+        run: |
+          python3 -c "import ctypes; d=ctypes.CDLL('./out/NEKalkan64_test.so'); d.nek_version.restype=ctypes.c_char_p; print('linux:', d.nek_version().decode())"
+          ldd out/NEKalkan64.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux
+          path: out/NEKalkan64.so
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build macOS universal (x86_64 + arm64)
+        run: |
+          chmod +x tools/build_unix.sh
+          ./tools/build_unix.sh
+          file out/NEKalkan64.dylib
+      - name: Smoke test macOS
+        run: |
+          python3 -c "import ctypes; d=ctypes.CDLL('./out/NEKalkan64_test.dylib'); d.nek_version.restype=ctypes.c_char_p; print('macos:', d.nek_version().decode())"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-macos
+          path: out/NEKalkan64.dylib
+
+  package:
+    needs: [ build-windows, build-linux, build-macos ]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Package universal 1C AddIn bundle
+        shell: pwsh
+        run: |
+          .\tools\package.ps1 -OutDir out -Out out\NEKalkan_all.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NEKalkan-1C-bundle
+          path: out/NEKalkan_all.zip

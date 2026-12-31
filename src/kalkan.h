@@ -5,6 +5,7 @@
 #pragma once
 #include "rt.h"
 #include "keystore.h"
+#include "plat.h"
 #include "x509.h"
 
 namespace nek {
@@ -87,7 +88,11 @@ private:
     Bytes log_;
     u32 last_code_ = 0;
     Bytes tsa_url_;
+    HttpProxyMode proxy_mode_ = PROXY_SYSTEM;
+    bool proxy_auth_ = false;
+    Bytes proxy_addr_, proxy_port_, proxy_user_, proxy_pass_;
 
+    HttpProxy make_proxy() const;
     u32 fail(u32 code, const char* op, const char* text);
     void note(const char* op, const char* text = "OK");
     void clear_certs();

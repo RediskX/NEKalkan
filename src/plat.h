@@ -24,4 +24,24 @@ void plat_debug(const char* msg);                       // OutputDebugString
 bool plat_acp_from_wide(const u16* w, size_t n, Bytes& out);
 bool plat_acp_to_wide(Span in, Vec<u16>& out);
 
+// HTTP/HTTPS POST (WinHTTP).
+enum HttpProxyMode {
+    PROXY_SYSTEM = 0,   // системные настройки прокси Windows (по умолчанию)
+    PROXY_NONE = 1,     // без прокси (KC_PROXY_OFF)
+    PROXY_MANUAL = 2,   // заданный адрес:порт (KC_PROXY_ON)
+};
+
+struct HttpProxy {
+    HttpProxyMode mode = PROXY_SYSTEM;
+    bool auth = false;
+    Span addr;
+    Span port;
+    Span user;
+    Span pass;
+};
+
+// Возвращает true, если получен HTTP-ответ (код в status, тело в response); false при сетевой/транспортной ошибке.
+bool plat_http_post(Span url_utf8, Span content_type_utf8, Span body, const HttpProxy* proxy,
+                    u32 timeout_ms, u32& status, Bytes& response);
+
 }  // namespace nek
